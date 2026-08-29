@@ -1,0 +1,71 @@
+# ai-fs.service — Semantic File System (FUSE overlay on ext4/btrfs)
+#
+# Embeds file content as vector embeddings on write, supports semantic
+# queries ("find my notes about neural networks"), auto-tags and
+# auto-organizes files based on content.
+[Unit]
+Description=NeuralOS AI File System (ai-fs)
+Documentation=https://github.com/neuralos/neuralos
+After=aikd.service
+After=network.target
+After=local-fs.target
+Wants=aikd.service
+
+# Dependencies: FUSE must be available, the embeddings model must be loaded
+ConditionPathExists=/dev/fuse
+ConditionPathExists=/ai/models
+ConditionPathExists=/ai/embeddings
+ConditionPathExists=/run/ai-fs
+
+[Service]
+Type=forking
+User=root
+Group=root
+RuntimeDirectory=ai-fs
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+
+# ai-fs needs to mount a FUSE overlay → CAP_SYS_ADMIN (mount) + CAP_DAC_OVERRIDE
+# (read/write user files). We run as root but seccomp-constrained.
+Environment=AI_FS_MOUNT=/neural-fs
+Environment=AI_FS_EMBED=/ai/embeddings/mxbai-embed-large
+Environment=AI_FS_INDEX=/var/lib/ai-fs/index
+Environment=AI_FS_BACKEND=ext4
+Environment=AI_FS_FUSE_OPTIONS=max_concurrency=16,allow_other
+Environment=AIKD_SOCKET=/run/aikd/aikd.sock
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service @filesystem @mount
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_SYS_CHROOT
+AmbientCapabilities=CAP_SYS_ADMIN CAP_DAC_OVERRIDE
+
+# Resource limits: the hnswlib index can grow large for big home dirs
+MemoryMax=4G
+MemoryHigh=2G
+TasksMax=16
+TimeoutStartSec=30
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+ExecStartPre=/usr/lib/ai-fs/ai-fs-index-init
+ExecStart=/usr/lib/ai-fs/ai-fs --mount ${AI_FS_MOUNT} --embed ${AI_FS_EMBED} --index ${AI_FS_INDEX} --backend ${AI_FS_BACKEND} --aikd ${AIKD_SOCKET}
+
+# Unmount cleanly on stop
+ExecStop=/usr/lib/ai-fs/ai-fs-unmount --mount ${AI_FS_MOUNT}
+
+[Install]
+WantedBy=neural.target
+WantedBy=multi-user.target

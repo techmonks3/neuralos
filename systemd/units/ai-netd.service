@@ -1,0 +1,62 @@
+# ai-netd.service — Intelligent Network Manager with Anomaly Detection
+#
+# Manages network interfaces, routes, and DNS via netlink. Runs anomaly detection
+# on traffic patterns (isolation forest on flow features). Alerts ai-secmon and
+# NeuralShell on suspicious connections.
+[Unit]
+Description=NeuralOS AI Network Daemon (ai-netd)
+Documentation=https://github.com/neuralos/neuralos
+After=aikd.service
+After=network-online.target
+After=NetworkManager.service
+Wants=aikd.service
+
+# Dependencies: network must be up, aikd must be ready for anomaly scoring
+ConditionPathExists=/sys/class/net
+ConditionPathExists=/run/aikd
+
+[Service]
+Type=notify
+NotifyAccess=all
+User=root
+Group=root
+RuntimeDirectory=ai-netd
+RuntimeDirectoryMode=0755
+Environment=AIKD_SOCKET=/run/aikd/aikd.sock
+Environment=AI_NETD_MODEL=/ai/models/network-anomaly-iforest.onnx
+Environment=AI_NETD_LOG=/var/log/ai-netd.log
+
+# ai-netd uses netlink + eBPF: CAP_NET_ADMIN for interface config,
+# CAP_NET_RAW for raw sockets used in traffic sampling.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service @network @process
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_IPC_LOCK
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+
+# Network traffic analysis is moderately CPU-intensive at scale
+MemoryMax=4G
+MemoryHigh=2G
+TasksMax=64
+TimeoutStartSec=30
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+ExecStartPre=/usr/lib/ai-netd/ai-netd-preflight
+ExecStart=/usr/lib/ai-netd/ai-netd --aikd ${AIKD_SOCKET} --model ${AI_NETD_MODEL} --log ${AI_NETD_LOG}
+ExecReload=/bin/kill -SIGHUP $MAINPID
+ExecStopPost=-/usr/lib/ai-netd/ai-netd-cleanup
+
+[Install]
+WantedBy=neural.target
+WantedBy=multi-user.target

@@ -1,0 +1,80 @@
+# neural-desktop.service — Wayland Compositor with AI Overlay
+#
+# The graphical layer: Wayland compositor (based on wlroots) with
+# AI-driven window management. Workspace layouts adapt to current task.
+# Integrated AI assistant overlay (hotkey: Super + Space).
+[Unit]
+Description=NeuralOS Wayland Compositor (NeuralDesktop)
+Documentation=https://github.com/neuralos/neuralos
+After=ai-sched.service
+After=ai-fs.service
+After=ai-secmon.service
+Wants=aikd.service
+
+# Display server dependencies
+Requires=graphical-session-pre.target
+After=graphical-session-pre.target
+ConditionVirtualization=!container
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/neural-desktop --aikd /run/aikd/aikd.sock --wayland-socket /run/neural-desktop/wayland-0
+WorkingDirectory=/var/lib/neural-desktop
+
+# Display manager sets these:
+# $WAYLAND_DISPLAY (e.g., wayland-0)
+# $XDG_RUNTIME_DIR (user rundir)
+# $DISPLAY (optional XWayland compatibility)
+
+# Compositor runs as root to manage all client surfaces.
+# Uses seat enumeration, DRM/KMS, and input devices.
+User=root
+Group=root
+RuntimeDirectory=neural-desktop
+RuntimeDirectoryMode=0755
+
+# Device access: DRM, input, tty
+# We need full device access for compositor, but clients are sandboxed.
+DeviceAllow=/dev/dri/card0 rw
+DeviceAllow=/dev/dri/renderD128 rw
+DeviceAllow=/dev/input/event* rw
+DeviceAllow=/dev/tty* rw
+DeviceAllow=/dev/fb* rw
+
+# Security: restrict what the compositor can do
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service @process @network @io-event @file-io @module
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_CHOWN CAP_NET_ADMIN CAP_SYS_PTRACE
+
+# GUI workloads are memory-intensive
+MemoryMax=8G
+MemoryHigh=4G
+TasksMax=128
+Environment=XDG_RUNTIME_DIR=/run/user/0
+Environment=XDG_SESSION_TYPE=wayland
+Environment=WAYLAND_DISPLAY=${WAYLAND_SOCKET:-wayland-0}
+Environment=DISPLAY=:0
+Environment=AIKD_SOCKET=/run/aikd/aikd.sock
+Environment=NEURALOS_EMBED=/ai/embeddings/nomic-embed-text
+
+# StartWayland on the specified socket
+ExecStartPost=/bin/sh -c 'systemctl --user import-environment XDG_RUNTIME_DIR XDG_SESSION_TYPE WAYLAND_DISPLAY DISPLAY'
+ExecStartPost=/usr/bin/wlayland-init --socket ${WAYLAND_SOCKET} --mode 0755
+
+Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=30
+StartLimitBurst=3
+
+[Install]
+WantedBy=graphical.target
+WantedBy=neural.target

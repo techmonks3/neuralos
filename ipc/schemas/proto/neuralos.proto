@@ -1,0 +1,253 @@
+// NeuralOS IPC Protobuf Contracts (proto3)
+//
+// These contracts define the typed request/response messages exchanged
+// between NeuralOS daemons and the AI Kernel Daemon (aikd) over the
+// Unix domain socket at /run/aikd/aikd.sock.
+//
+// Each RPC is framed by aikd's binary frame header (see ipc/framing.md).
+// Telemetry and alerts use Avro schemas (see ipc/schemas/avro/).
+syntax = "proto3";
+
+package neuralos.ipc.v1;
+
+option go_package = "github.com/neuralos/neuralos/ipc/neuralospb";
+option rust_package = "neuralos.ipc";
+
+// ============================================================================
+// Handshake & Auth
+// ============================================================================
+
+// AuthRequest is sent by a new client on connect.
+// Clients include all daemons (ai-shell, ai-sched, ai-fs, ai-netd, ai-secmon,
+// ai-syslogd, neural-desktop) and user tools (aikdctl).
+message AuthRequest {
+  // Client-requested protocol version (should match header version)
+  uint32 version = 1;
+  // Unix UID from SO_PEERCRED, echoed back for confirmation
+  uint32 uid = 2;
+  // Daemon name / binary identity (e.g., "ai-shell", "ai-secmon")
+  string daemon_name = 3;
+  // Daemon instance identifier (e.g., "ai-shell@1000" for user 1000)
+  string instance_id = 4;
+  // Capability token — see ipc/auth.md
+  // Clients read this from a root-owned file:
+  //   /etc/neuralos/tokens/<daemon-name>.token
+  bytes capability_token = 5;
+  // Client's desired schema set — list of enum names that the client
+  // understands. Aikd confirms which are supported on the connection.
+  repeated string accepted_schemas = 6;
+}
+
+// AuthResponse confirms the client's identity and lists accepted schemas.
+message AuthResponse {
+  bool accepted = 1;
+  uint32 negotiated_version = 2;
+  string connection_id = 3;          // UUID assigned to this connection
+  repeated string accepted_schemas = 4;
+  string server_identity = 5;        // aikd's build identity
+  uint32 server_pid = 6;             // aikd's PID (for monitoring)
+  // Capabilities granted to this connection (subset of client's token)
+  repeated string granted_capabilities = 7;
+  string error_message = 8;          // populated if accepted == false
+}
+
+// ============================================================================
+// Inference RPC
+// ============================================================================
+
+// InferenceRequest asks aikd to run a language model on the given prompt.
+// Sent by: ai-shell (NL→command translation), ai-syslogd (log summarization),
+//          ai-secmon (threat description generation), neural-desktop (overlay)
+message InferenceRequest {
+  string request_id = 1;             // client-generated UUID for correlating
+  string model = 2;                  // model name (e.g., "neural-shell-3b-q4")
+  // Either use a registered prompt template OR a raw prompt. Templates win.
+  string prompt_template = 3;        // e.g., "translate-nl-to-bash"
+  map<string, string> template_vars = 4;  // e.g., {"command": "show me files..."}
+  string raw_prompt = 5;             // raw prompt if no template used
+  // Sampling parameters
+  float temperature = 6;             // default: 0.7
+  float top_p = 7;                   // default: 0.9
+  float frequency_penalty = 8;       // default: 0.0
+  float presence_penalty = 9;        // default: 0.0
+  int32 max_tokens = 10;             // default: 2048, -1 = unlimited
+  bool stream = 11;                  // true = stream tokens; false = single response
+  // Tools / functions the model may invoke
+  // e.g. aikd-shell-exec, aikd-fs-read, aikd-netd-scan
+  map<string, string> tool_definitions = 12;
+}
+
+// InferenceResponse is the non-streaming reply.
+message InferenceResponse {
+  string request_id = 1;
+  bool done = 2;                     // true on final response
+  string content = 3;               // complete generated text
+  int32 token_count = 4;
+  int32 prompt_tokens = 5;
+  int32 completion_tokens = 6;
+  // Per-token logprobs (sparse — only if requested via flag)
+  repeated float logprobs = 7;
+  string finish_reason = 8;          // "stop", "length", "tool_use"
+  // Tool call result — populated if the model requested a tool invocation
+  ToolCall tool_call = 9;
+}
+
+// InferenceStreamFrame is a single token (or small chunk) in a streaming reply.
+// These are sent with their own frame type (see framing.md: STREAM = 5).
+// The payload here is NOT protobuf — it's raw UTF-8 text prefixed by a
+// 16-byte sub-header to allow logprob / finish info.
+message InferenceStreamFrame {
+  string request_id = 1;
+  string token_text = 2;             // UTF-8 token delta
+  int32 token_index = 3;             // zero-based index in the stream
+  float logprob = 4;                 // log probability of this token
+  bool stop = 5;                     // true → final frame
+  string finish_reason = 6;
+  ToolCall tool_call = 7;            // may appear mid-stream
+}
+
+// ToolCall describes a function call the model wants to make, or the result.
+message ToolSpec {
+  string name = 1;
+  string description = 2;
+  map<string, string> parameters = 3;  // JSON schema
+}
+
+message ToolCall {
+  string name = 1;                  // e.g., "aikd-shell-exec"
+  string arguments_json = 2;        // raw JSON string passed as args
+  string result = 3;                // filled when returning a tool result
+  bool is_request = 4;              // true = model wants to call; false = result return
+}
+
+// ============================================================================
+// Telemetry RPC (request/response)
+// ============================================================================
+
+// TelemetryRequest is sent by aikd to subscribers for periodic updates.
+// Also used by daemons to subscribe/unsubscribe to telemetry topics.
+message TelemetryRequest {
+  string client_id = 1;
+  bool subscribe = 2;                // true = subscribe; false = unsubscribe
+  repeated string topics = 3;       // e.g., ["cpu", "memory", "sched", "llm"]
+  int32 interval_ms = 4;             // desired report interval (daemon may clamp)
+}
+
+// TelemetryReply confirms subscription state.
+message TelemetryReply {
+  bool active = 1;
+  repeated string topics = 2;
+  int32 actual_interval_ms = 3;
+  string error_message = 4;
+}
+
+// ============================================================================
+// Config Management
+// ============================================================================
+
+// ConfigRequest asks aikd to change a runtime parameter.
+// Sent by: systemd (via ExecReload), ai-syslogd, admin (via aikdctl)
+message ConfigRequest {
+  string request_id = 1;
+  oneof payload {
+    ModelConfig model_config = 2;
+    ReloadConfig reload_config = 3;
+    LogLevelChange log_level = 4;
+  }
+}
+
+message ModelConfig {
+  string model = 1;                 // new primary model
+  bool reload = 2;                  // immediately reload / swap
+}
+
+message ReloadConfig {
+  bool force = 1;
+}
+
+message LogLevelChange {
+  string level = 1;                 // "trace" | "debug" | "info" | "warn" | "error"
+}
+
+message ConfigResponse {
+  string request_id = 1;
+  bool success = 2;
+  string message = 3;
+}
+
+// ============================================================================
+// Control / Lifecycle
+// ============================================================================
+
+// ControlRequest handles lifecycle and management commands.
+message ControlRequest {
+  string request_id = 1;
+  oneof command {
+    ShutdownCmd shutdown = 2;
+    ReloadCmd reload = 3;
+    HealthCheck health = 4;
+    VersionInfo version = 5;
+  }
+}
+
+message ShutdownCmd {
+  int32 grace_period_ms = 1;
+}
+
+message ReloadCmd {
+  bool force = 1;
+}
+
+message HealthCheck {
+  bool verbose = 1;
+}
+
+message VersionInfo {
+  bool include_build = 1;
+}
+
+message ControlResponse {
+  string request_id = 1;
+  bool success = 2;
+  oneof result {
+    HealthReport health = 3;
+    BuildInfo build = 4;
+    string message = 5;
+  }
+}
+
+message HealthReport {
+  bool healthy = 1;
+  int64 uptime_ms = 2;
+  int32 active_connections = 3;
+  int32 active_inferences = 4;
+  double shm_usage_ratio = 5;       // shared memory utilization
+  double cpu_percent = 6;
+  double memory_mb = 7;
+  string model_loaded = 8;
+}
+
+message BuildInfo {
+  string version = 1;
+  string git_commit = 2;
+  string build_timestamp = 3;
+  string llama_backend = 4;
+  repeated string loaded_models = 5;
+}
+
+// ============================================================================
+// Shared Memory Protocol (mmap'd ring buffer)
+// ============================================================================
+//
+// Large payloads (logits, embeddings, batch data) are exchanged over a
+// dedicated mmap'd ring buffer, NOT over the socket. See ipc/framing.md
+// for the SHM frame format.
+//
+// The SHM frame header:
+//   magic [4b] = 0x53484D46 ("SHMF")
+//   frame_type [1b]     (0=TENSOR, 1=EMBEDDING, 2=BATCH)
+//   reserved [3b]       = 0
+//   size [4b]           payload byte count (little-endian)
+//   request_id [36b]    UUID linking to an InferenceRequest
+//   payload [...]
+// ============================================================================

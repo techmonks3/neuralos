@@ -1,0 +1,69 @@
+# ai-secmon.service — AI Security Monitor and Dynamic MAC Enforcer
+#
+# Monitors syscall patterns via eBPF/seccomp hooks. Detects anomalous
+# behavior using isolation forest models. Enforces dynamic MAC policies
+# (extends SELinux/AppArmor). Sends real-time alerts via aikd.
+[Unit]
+Description=NeuralOS AI Security Monitor (ai-secmon)
+Documentation=https://github.com/neuralos/neuralos
+After=aikd.service
+After=systemd-resolved.service
+Wants=aikd.service
+
+# ai-secmon may need to start before user sessions for enforcement
+Before=user@*.service
+Before=multi-user.target
+Before=graphical.target
+
+# Dependencies: eBPF CO-RE, SELinux/AppArmor must be active
+ConditionSecurity=!selinux
+ConditionSecurity=!apparmor
+
+[Service]
+Type=notify
+NotifyAccess=all
+User=root
+Group=root
+RuntimeDirectory=ai-secmon
+RuntimeDirectoryMode=0750
+Environment=AIKD_SOCKET=/run/aikd/aikd.sock
+Environment=AI_SECMOND_MODEL=/ai/models/anomaly-iforest-v1.onnx
+Environment=AI_SECMOND_POLICY=/etc/neuralos/sec-policy.toml
+Environment=RUNTIME_DIRECTORY=/run/ai-secmon
+
+# Profiling: SECURE RUNNING MODE
+# We accept the security risk because this daemon IS the security boundary.
+# It uses: eBPF for syscall tracing, seccomp for filtering, LSM for MAC.
+AmbientCapabilities=CAP_SYS_ADMIN CAP_AUDIT_WRITE CAP_MAC_ADMIN CAP_SETPCAP
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_AUDIT_WRITE CAP_MAC_ADMIN CAP_SETPCAP CAP_SYS_CHROOT CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service @audit @security @process
+SystemCallErrorNumber=EPERM
+
+MemoryMax=2G
+MemoryHigh=1G
+TasksMax=32
+TimeoutStartSec=30
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+ExecStartPre=/usr/lib/ai-secmon/ai-secmon-preflight
+ExecStart=/usr/lib/ai-secmon/ai-secmon --aikd ${AIKD_SOCKET} --model ${AI_SECMOND_MODEL} --policy ${AI_SECMOND_POLICY}
+ExecReload=/bin/kill -SIGHUP $MAINPID
+
+[Install]
+WantedBy=neural.target
+WantedBy=multi-user.target

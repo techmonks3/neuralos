@@ -1,0 +1,61 @@
+# ai-sched.service — ML-based CPU/GPU process priority manager
+#
+# Hooks the Linux CFS scheduler via eBPF. Reads telemetry, predicts CPU bursts
+# with a short-horizon LSTM, dynamically adjusts nice/cgroup priorities.
+[Unit]
+Description=NeuralOS AI Scheduler (ai-sched)
+Documentation=https://github.com/neuralos/neuralos
+After=aikd.service
+# ai-sched must be ready before user sessions spawn heavy workloads
+Before=multi-user.target
+Before=graphical.target
+Wants=aikd.service
+
+# Kernel dependencies: eBPF CO-RE, cgroup v2, vmlinux
+ConditionPathExists=/sys/kernel/btf/vmlinux
+ConditionPathExists=/sys/fs/cgroup
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=root
+# ai-sched is privileged: it loads eBPF programs and writes to cgroup files
+Group=root
+RuntimeDirectory=ai-sched
+RuntimeDirectoryMode=0755
+Environment=AIKD_SOCKET=/run/aikd/aikd.sock
+Environment=AI_SCHED_PREDICTOR=/ai/models/cpu-burst-lstm-v2.onnx
+Environment=AI_SCHED_EBPF=/usr/lib/ai-sched/ebpf/sched_predict.o
+
+# Hardening: needs CAP_SYS_ADMIN for eBPF, CAP_NET_ADMIN for telemetry
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service @process @network @io-event
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN CAP_BPF CAP_PERFMON
+
+# Resource limits: eBPF and the LSTM model are light, but the daemon
+# is long-lived.
+MemoryMax=2G
+MemoryHigh=1G
+TasksMax=32
+TimeoutStartSec=30
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+ExecStartPre=/usr/lib/ai-sched/ai-sched-preflight
+ExecStart=/usr/lib/ai-sched/ai-sched --aikd ${AIKD_SOCKET} --predictor ${AI_SCHED_PREDICTOR} --ebpf ${AI_SCHED_EBPF}
+ExecReload=/bin/kill -SIGHUP $MAINPID
+
+[Install]
+WantedBy=neural.target
+WantedBy=multi-user.target

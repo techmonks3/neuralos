@@ -1,0 +1,87 @@
+# aikd.service — AI Kernel Daemon (LLM engine host)
+#
+# The privileged system daemon that hosts the embedded LLM inference engine
+# (llama.cpp / ollama-compatible), exposes it over a Unix domain socket + shared
+# memory ring, and consumes kernel telemetry via eBPF probes.
+[Unit]
+Description=NeuralOS AI Kernel Daemon (aikd)
+Documentation=https://github.com/neuralos/neuralos
+Requires=aikd.socket
+After=network.target
+After=local-fs.target
+After=ai-syslogd.service
+# aikd must be up before any consumer (shell, sched, secmon, fs)
+Before=ai-shell@.service
+Before=ai-sched.service
+Before=ai-fs.service
+Before=ai-secmon.service
+Before=neural-desktop.service
+
+# Security: this daemon is privileged — it reads kernel telemetry and
+# owns the shared-memory ring used by all AI subsystems.
+ConditionPathExists=/ai/models
+ConditionPathExists=/run/aikd
+
+[Service]
+Type=notify
+NotifyAccess=all
+# aikd is a root daemon; it does NOT drop privileges because it needs
+# CAP_SYS_ADMIN (eBPF, mmap), CAP_NET_ADMIN (telemetry), CAP_SYS_PTRACE.
+# Sandboxing is done via seccomp + AppArmor profile, NOT via user switching.
+User=root
+Group=root
+WorkingDirectory=/ai
+RuntimeDirectory=aikd
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+
+# Shared memory ring for zero-copy inference I/O
+# Size: 64 MiB ring, 1 MiB control block
+Environment=AIKD_SHM_SIZE=0x4000000
+Environment=AIKD_SHM_CTRL=0x100000
+Environment=AIKD_SOCKET=/run/aikd/aikd.sock
+Environment=AIKD_LOG_LEVEL=info
+Environment=AIKD_MODEL=/ai/models/default.gguf
+Environment=AIKD_BACKEND=llama.cpp
+
+# Hardening — seccomp + AppArmor profile constrain the daemon even though
+# it runs as root.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service @process @network
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_NET_ADMIN CAP_SYS_PTRACE CAP_SYSLOG CAP_IPC_LOCK
+AmbientCapabilities=CAP_SYS_ADMIN CAP_NET_ADMIN CAP_SYS_PTRACE
+
+# Resource limits — the LLM engine is memory-hungry; cap it so OOM is graceful
+MemoryMax=8G
+MemoryHigh=6G
+TasksMax=64
+TimeoutStartSec=120
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+# Startup ordering: preload shared memory, then load model, then listen
+ExecStartPre=/usr/lib/aikd/aikd-shm-init
+ExecStart=/usr/lib/aikd/aikd --socket /run/aikd/aikd.sock --shm /run/aikd/aikd.shm --model ${AIKD_MODEL} --backend ${AIKD_BACKEND}
+
+# Reload model on SIGHUP without dropping the socket
+ExecReload=/bin/kill -SIGUSR1 $MAINPID
+
+[Install]
+WantedBy=multi-user.target
+WantedBy=graphical.target
+Also=aikd.socket

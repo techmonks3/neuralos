@@ -1,0 +1,71 @@
+# ai-syslogd.service — AI-Augmented Log Pipeline (journald replacement)
+#
+# Replaces journald with an AI-augmented log pipeline. Classifies log entries
+# by severity, root cause, and impact. Generates daily plain-language digests.
+# Correlates events across subsystems to surface root causes.
+[Unit]
+Description=NeuralOS AI Syslog Daemon (ai-syslogd)
+Documentation=https://github.com/neuralos/neuralos
+DefaultDependencies=no
+Before=systemd-journald.service
+Before=aikd.service
+# We must start before aikd because aikd logs go through us
+Before=ai-shell@.service
+Before=ai-sched.service
+Alias=systemd-journald.service
+
+# Dependencies: persistent journal storage
+ConditionPathExists=/var/log/journal
+ConditionPathExists=/run/systemd/journal
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=root
+Group=systemd-journal
+RuntimeDirectory=ai-syslogd
+RuntimeDirectoryMode=0755
+Environment=AI_SYSLOGD_SOCKET=/run/systemd/journal/dev-log
+Environment=AI_SYSLOGD_JOURNAL=/var/log/journal
+Environment=AI_SYSLOGD_MODEL=/ai/models/log-classifier-v1.onnx
+Environment=AI_SYSLOGD_DIGEST_HOUR=23
+Environment=AI_SYSLOGD_DIGEST_MIN=0
+Environment=AIKD_SOCKET=/run/aikd/aikd.sock
+
+# Security: this daemon ingests logs from all subsystems but must not
+# execute arbitrary code. Run as root (group: systemd-journal) for
+# log file access, seccomp-constrained.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service @network @process @file-io
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_AUDIT_WRITE CAP_SETGID CAP_SETUID
+AmbientCapabilities=CAP_SYS_ADMIN CAP_AUDIT_WRITE
+
+MemoryMax=2G
+MemoryHigh=1G
+TasksMax=64
+TimeoutStartSec=30
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+ExecStartPre=/usr/lib/ai-syslogd/ai-syslogd-init
+ExecStart=/usr/lib/ai-syslogd/ai-syslogd --journal ${AI_SYSLOGD_JOURNAL} --model ${AI_SYSLOGD_MODEL} --digest-hour ${AI_SYSLOGD_DIGEST_HOUR} --aikd ${AIKD_SOCKET}
+ExecReload=/bin/kill -SIGHUP $MAINPID
+KillSignal=SIGTERM
+
+[Install]
+Alias=multi-user.target.wants/systemd-journald.service
+WantedBy=neural.target

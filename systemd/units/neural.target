@@ -1,0 +1,37 @@
+# NeuralOS Aggregate Target
+#
+# Pull-in target that orders all AI subsystem daemons.
+# Started by udev / systemd during early boot after the aishell socket activates.
+[Unit]
+Description=NeuralOS Full AI Stack Target
+Documentation=https://github.com/neuralos/neuralos
+# Required-by: graphical.target | multi-user.target
+# Wanted-by: graphical.target multi-user.target
+Requires=aikd.socket
+After=aikd.socket
+
+# Layer 2: AI System Services
+After=ai-shell@.service
+After=ai-sched.service
+After=ai-fs.service
+After=ai-netd.service
+After=ai-secmon.service
+After=ai-syslogd.service
+
+# Layer 3: User Interface (optional, only when Wayland is available)
+After=neural-desktop.service
+
+# Ordering guarantees
+# ai-secmon and ai-sched depend on kernel eBPF hooks via aikd
+Before=ai-secmon.service
+Before=ai-sched.service
+
+# ai-syslogd must be running before network daemons that may emit logs
+Before=ai-netd.service
+
+# ai-fs depends on the FUSE control mount point from initramfs
+After=local-fs.target
+
+[Install]
+WantedBy=graphical.target
+WantedBy=multi-user.target

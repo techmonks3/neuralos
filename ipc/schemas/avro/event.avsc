@@ -1,0 +1,83 @@
+// NeuralOS Avro Schema — Subsystem Lifecycle Events
+//
+// These events track the lifecycle and health of each AI daemon
+// subsystem. They are emitted to ai-syslogd for correlation and
+// digest generation, and optionally to ai-secmon for anomaly detection.
+
+{
+  "type": "record",
+  "name": "SubsystemEvent",
+  "namespace": "neuralos.ipc.event",
+  "doc": "Lifecycle and health event from an AI subsystem daemon.",
+  "fields": [
+    {
+      "name": "event_id",
+      "type": "string",
+      "doc": "UUID of this event"
+    },
+    {
+      "name": "timestamp_ns",
+      "type": "long",
+      "doc": "Monotonic clock nanoseconds when the event occurred"
+    },
+    {
+      "name": "subsystem",
+      "type": "string",
+      "doc": "Source subsystem: ai-shell | ai-sched | ai-fs | ai-netd | ai-secmon | ai-syslogd | neural-desktop"
+    },
+    {
+      "name": "event_type",
+      "type": {
+        "type": "enum",
+        "name": "EventType",
+        "symbols": [
+          "STARTUP",
+          "SHUTDOWN",
+          "RELOAD",
+          "ERROR",
+          "WARNING",
+          "MODEL_LOADED",
+          "MODEL_UNLOADED",
+          "THROTTLED",
+          "RESUMED",
+          "CACHE_HIT",
+          "CACHE_MISS",
+          "QUOTA_EXCEEDED"
+        ]
+      },
+      "doc": "Categorical event type"
+    },
+    {
+      "name": "severity",
+      "type": {
+        "type": "enum",
+        "name": "EventSeverity",
+        "symbols": ["INFO", "WARN", "ERROR", "CRITICAL"]
+      },
+      "doc": "Severity for sorting and filtering"
+    },
+    {
+      "name": "message",
+      "type": "string",
+      "doc": "Human-readable description of the event"
+    },
+    {
+      "name": "details",
+      "type": {
+        "type": "map",
+        "values": ["string", "int", "long", "float", "boolean", "null"]
+      },
+      "doc": "Structured key-value details (flexible schema for per-event metadata)"
+    },
+    {
+      "name": "uptime_ms",
+      "type": "long",
+      "doc": "Daemon uptime in milliseconds at time of event"
+    },
+    {
+      "name": "correlation_id",
+      "type": ["string", "null"],
+      "doc": "Optional correlation ID to link related events across subsystems"
+    }
+  ]
+}

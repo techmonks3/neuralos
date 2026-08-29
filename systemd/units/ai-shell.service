@@ -1,0 +1,46 @@
+# ai-shell.service — NeuralShell User Session Template
+#
+# Per-user instance of NeuralShell (natural language → bash translation).
+# Instantiated as ai-shell@<UID>.service via systemd user sessions.
+[Unit]
+Description=NeuralOS Natural Language Shell (user %i)
+Documentation=https://github.com/neuralos/neuralos
+After=graphical-session-pre.target
+Wants=graphical-session-pre.target
+# Pull-in the network for API calls to aikd
+Wants=network.target
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+WorkingDirectory=%h
+# Environment is set via /etc/systemd/user.conf.d/ai-shell.conf or
+# via the user's ~/.config/environment.d/ai-shell.conf
+Environment=NEURALOS_SOCKET=/run/aikd/aikd.sock
+Environment=NEURALOS_MODEL_CONTEXT=/ai/models/neural-shell-3b-q4.gguf
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+
+# Executable is installed to /usr/lib/ai-shell/ai-shelld
+# It runs in "session mode": reads bash history, learns user intent,
+# responds in conversational tone.
+ExecStart=/usr/lib/ai-shell/ai-shelld --socket $NEURALOS_SOCKET --history %h/.bash_history --config %h/.config/neuralos/shell.toml
+
+# Graceful shutdown
+ExecStop=/bin/sh -c 'echo "Shell session ending…" | write_socket $NEURALOS_SOCKET'
+TimeoutStopSec=5
+Restart=on-failure
+RestartSec=1
+
+# User-level sandboxing: no root caps, network for socket only.
+# Capabilities are minimal because the daemon does NOT need raw syscalls.
+AmbientCapabilities=
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+# User is allowed to modify their own config and history
+ReadWritePaths=%h/.config/neuralos %h/.cache/neuralos %h/.bash_history
+
+[Install]
+WantedBy=default.target

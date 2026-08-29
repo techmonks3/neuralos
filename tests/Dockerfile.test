@@ -1,0 +1,191 @@
+# NeuralOS Test Dockerfile
+# Multi-stage build for different test targets
+
+FROM debian:12-slim AS base
+
+# Install common dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    curl \
+    git \
+    pkg-config \
+    libssl-dev \
+    protobuf-compiler \
+    python3 \
+    python3-pip \
+    python3-venv \
+    nodejs \
+    npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# ============================================================================
+# Rust Test Environment
+# ============================================================================
+FROM base AS rust-unit
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+
+ENV PATH="/root/.cargo/bin:${PATH}"
+WORKDIR /neuralos
+
+# Copy only Cargo files first for caching
+COPY Cargo.toml ./
+COPY daemon/*/Cargo.toml daemon/
+
+# Copy source
+COPY daemon daemon/
+
+# Build tests
+RUN cargo test --no-run || cargo build --release
+
+ENTRYPOINT ["cargo", "test"]
+
+
+# ============================================================================
+# Python Test Environment
+# ============================================================================
+FROM base AS python-unit
+
+RUN pip3 install --break-system-packages \
+    pytest \
+    pytest-cov \
+    pytest-asyncio \
+    pytest-mock \
+    ruff
+
+WORKDIR /tests/python
+
+COPY daemon/ai-fs/src daemon/ai-fs/src
+COPY tests/python tests/python
+
+ENTRYPOINT ["pytest", "tests/python", "-v"]
+
+
+# ============================================================================
+# TypeScript Test Environment
+# ============================================================================
+FROM base AS typescript-unit
+
+WORKDIR /tests/typescript
+COPY tests/typescript/package*.json ./
+RUN npm install
+
+COPY tests/typescript tests/typescript
+
+ENTRYPOINT ["npm", "test"]
+
+
+# ============================================================================
+# Integration Test Environment
+# ============================================================================
+FROM base AS integration
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /neuralos
+COPY . .
+
+# Build all daemons
+RUN cargo build --release
+
+# Build test suite
+WORKDIR /neuralos/tests/rust
+RUN cargo test --no-run
+
+ENTRYPOINT ["/neuralos/tests/scripts/run_tests.sh", "integration"]
+
+
+# ============================================================================
+# E2E Test Environment
+# ============================================================================
+FROM base AS e2e
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable && \
+    apt-get update && apt-get install -y --no-install-recommends \
+    docker.io \
+    docker-compose \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PATH="/root/.cargo/bin:${PATH}"
+WORKDIR /neuralos
+
+COPY . .
+
+# Build everything
+RUN cargo build --release --workspace
+RUN cargo build --manifest-path tests/rust/Cargo.toml --release
+
+# Run E2E tests
+ENTRYPOINT ["/neuralos/tests/scripts/run_tests.sh", "e2e"]
+
+
+# ============================================================================
+# Performance Test Environment
+# ============================================================================
+FROM base AS perf
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain nightly && \
+    apt-get update && apt-get install -y --no-install-recommends \
+    linux-perf \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PATH="/root/.cargo/bin:${PATH}"
+ENV RUSTFLAGS="-C target-cpu=native"
+
+WORKDIR /neuralos
+COPY . .
+
+# Build with benchmarks
+RUN cargo bench --no-run
+
+ENTRYPOINT ["cargo", "bench"]
+
+
+# ============================================================================
+# aikd Mock Server (for integration tests)
+# ============================================================================
+FROM base AS aikd-mock
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+ENV PATH="/root/.cargo/bin:${PATH}"
+
+WORKDIR /aikd-mock
+COPY daemon/aikd daemon/aikd
+COPY daemon/aikd/Cargo.toml ./
+
+RUN cargo build --release
+
+# Run mock aikd
+EXPOSE 8080
+ENTRYPOINT ["/aikd-mock/target/release/aikd"]
+
+
+# ============================================================================
+# Full Test Suite
+# ============================================================================
+FROM base AS test-all
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable && \
+    pip3 install --break-system-packages \
+    pytest pytest-cov pytest-asyncio ruff && \
+    apt-get update && apt-get install -y --no-install-recommends \
+    nodejs npm \
+    linux-perf \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PATH="/root/.cargo/bin:${PATH}"
+WORKDIR /neuralos
+COPY . .
+
+RUN cargo build --release --workspace
+WORKDIR /neuralos/tests/rust
+RUN cargo test --no-run
+
+WORKDIR /tests/python
+RUN pip3 install pytest pytest-cov
+
+WORKDIR /tests/typescript
+RUN npm install
+
+ENTRYPOINT ["/neuralos/tests/scripts/run_tests.sh", "all"]

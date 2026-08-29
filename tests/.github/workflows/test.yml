@@ -1,0 +1,238 @@
+name: NeuralOS Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ===========================================================================
+  # Unit Tests
+  # ===========================================================================
+  rust-unit-tests:
+    name: Rust Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tests/rust -> target
+
+      - name: Build tests
+        working-directory: tests/rust
+        run: cargo test --no-run
+
+      - name: Run IPC Framing tests
+        working-directory: tests/rust
+        run: cargo test ipc_framing_tests
+
+      - name: Run Auth tests
+        working-directory: tests/rust
+        run: cargo test ipc_auth_tests
+
+      - name: Run Daemon tests
+        working-directory: tests/rust
+        run: cargo test daemon_tests
+
+      - name: Run Performance tests
+        working-directory: tests/rust
+        run: cargo test performance_tests
+
+      - name: Clippy lint
+        working-directory: tests/rust
+        run: cargo clippy -- -D warnings
+
+  python-unit-tests:
+    name: Python Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install pytest pytest-cov pytest-asyncio
+
+      - name: Run ai-fs tests
+        working-directory: tests/python
+        run: pytest test_ai_fs.py -v --cov
+
+      - name: Run NeuralShell tests
+        working-directory: tests/python
+        run: pytest test_neuralshell.py -v
+
+  typescript-tests:
+    name: TypeScript Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        working-directory: tests/typescript
+        run: npm install
+
+      - name: Run tests
+        working-directory: tests/typescript
+        run: npm test
+
+      - name: Type check
+        working-directory: tests/typescript
+        run: npx tsc --noEmit
+
+  # ===========================================================================
+  # Integration Tests
+  # ===========================================================================
+  rust-integration-tests:
+    name: Rust Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      docker:
+        image: docker:24
+        options: --privileged
+        ports:
+          - 2375:2375
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run integration tests
+        working-directory: tests/rust
+        run: cargo test ipc_integration_tests
+
+      - name: Build release
+        working-directory: tests/rust
+        run: cargo build --release
+
+  # ===========================================================================
+  # Performance Tests
+  # ===========================================================================
+  performance-tests:
+    name: Performance Benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run benchmarks
+        working-directory: tests/rust
+        run: cargo bench
+
+      - name: Publish results
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          tool: 'cargo'
+          output-file-path: 'target/criterion/**/*.md'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          alert-threshold: '150%'
+          comment-on-alert: true
+
+  # ===========================================================================
+  # E2E Tests (Docker-based)
+  # ===========================================================================
+  e2e-tests:
+    name: E2E Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build test image
+        working-directory: tests
+        run: |
+          docker build -t neuralos-test \
+            --build-arg BUILDKIT_INLINE_CACHE=1 \
+            -f Dockerfile.test .
+
+      - name: Run E2E tests
+        working-directory: tests
+        run: docker compose -f docker-compose.test.yml run test-e2e
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: tests/logs/**
+
+  # ===========================================================================
+  # Code Quality
+  # ===========================================================================
+  lint-all:
+    name: Code Quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust fmt
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check Rust formatting
+        run: |
+          cargo fmt --all -- --check
+
+      - name: Python lint
+        run: |
+          pip install ruff
+          ruff check daemon/ tests/python/ --select E,F,W
+
+      - name: TypeScript lint
+        working-directory: tests/typescript
+        run: |
+          npm install
+          npm run lint
+
+  # ===========================================================================
+  # Security Scan
+  # ===========================================================================
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run cargo-audit
+        uses: rust-gitea/actions/cargo-audit@main
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+      - name: Upload scan results
+        uses: github/codeql-action/upload-sarif@v2
+        with:
+          sarif_file: 'trivy-results.sarif'

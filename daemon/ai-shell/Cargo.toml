@@ -1,0 +1,32 @@
+[package]
+name = "ai-shell"
+version = "0.1.0"
+edition = "2021"
+description = "NeuralShell — natural language → bash command translation"
+authors = ["NeuralOS Team"]
+license = "Apache-2.0"
+
+[dependencies]
+tokio           = { version = "1", features = ["full"] }
+serde           = { version = "1", features = ["derive"] }
+serde_json      = "1"
+rusqlite        = { version = "0.31", features = ["bundled"] }
+clap            = { version = "4", features = ["derive"] }
+anyhow          = "1"
+tracing         = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2            = "0.10"
+uuid            = { version = "1", features = ["v4", "serde"] }
+libc            = "0.2"
+nix             = { version = "0.27", features = ["fs", "socket"] }
+
+[profile.release]
+opt-level = "z"        # optimize for size
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lib]
+name = "ai_shell"
+path = "src/lib.rs"

@@ -1,0 +1,83 @@
+# Build artifacts
+target/
+**/target/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+
+# Nix build
+result
+result-*
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+*~
+*.tmp
+*.bak
+
+# Logs
+*.log
+logs/
+test-logs/
+
+# Test artifacts
+coverage/
+benchmark-results/
+.pytest_cache/
+__pycache__/
+*.pyc
+htmlcov/
+.coverage
+node_modules/
+dist/
+
+# Temporary test directories
+/tmp/neuralos-test/
+/tmp/neuralos-e2e-*/
+
+# AI model files (large, not in repo)
+/ai/models/*.gguf
+/ai/models/*.onnx
+/ai/embeddings/*.bin
+
+# Test fixtures that are generated
+tests/fixtures/certs/*.key
+tests/fixtures/tokens/*.token
+!tests/fixtures/tokens/.gitkeep
+
+# Cargo
+Cargo.lock
+**/Cargo.lock
+
+# Python
+__pycache__/
+*.egg-info/
+*.egg
+
+# TypeScript
+*.tsbuildinfo
+
+# OS files
+Thumbs.db
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Lock files
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Secrets
+*.secret
+*.key
+*.pem
+.env
+.env.local

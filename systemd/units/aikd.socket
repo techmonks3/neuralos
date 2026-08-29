@@ -1,0 +1,26 @@
+# aikd.socket — Socket-activation unit for the AI Kernel Daemon
+#
+# Consumers (ai-shell, ai-sched, ai-secmon, etc.) connect to this socket
+# rather than to aikd directly.  Socket activation lets aikd be lazy-started
+# on first use while still being in the boot path when neural.target is reached.
+[Unit]
+Description=NeuralOS AI Kernel Daemon Socket
+PartOf=aikd.service
+ConditionPathExists=/run/aikd
+
+[Socket]
+ListenStream=/run/aikd/aikd.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=aikd
+# Maximum 64 concurrent connections (one per daemon instance + shell sessions)
+MaxConnections=64
+Accept=no
+
+# Security: restrict address families accepted on this socket
+# AF_UNIX is the only allowed family for IPC.
+BindIPv6Only=both
+ backlog=128
+
+[Install]
+WantedBy=sockets.target

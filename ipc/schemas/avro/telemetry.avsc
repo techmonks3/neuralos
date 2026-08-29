@@ -1,0 +1,64 @@
+// NeuralOS Avro Schema — Telemetry Streams
+//
+// Telemetry is pushed from aikd to subscribers (ai-sched, ai-secmon,
+// ai-syslogd, ai-fs) as a continuous stream. Avro is chosen over Protobuf
+// for telemetry because:
+//   - Schema evolution is first-class (aikd can add fields without
+//     breaking older daemon versions).
+//   - Backward/forward compatibility is handled by the Avro library.
+//   - Binary framing is compact and self-describing (reader + writer schema).
+//
+// All messages are framed by the aikd binary frame header (see ipc/framing.md).
+// The payload is a serialized Avro record, prefixed by a 4-byte writer schema
+// fingerprint (xxhash32) so the reader can dispatch to the correct schema
+// without a registry lookup.
+
+{
+  "type": "record",
+  "name": "TelemetryFrame",
+  "namespace": "neuralos.ipc.telemetry",
+  "doc": "Single telemetry event pushed from aikd to subscribers.",
+  "fields": [
+    {
+      "name": "timestamp_ns",
+      "type": "long",
+      "doc": "Monotonic clock nanoseconds since boot (CLOCK_MONOTONIC)."
+    },
+    {
+      "name": "topic",
+      "type": "string",
+      "doc": "Telemetry topic: cpu | memory | disk | network | sched | llm | secmon"
+    },
+    {
+      "name": "severity",
+      "type": "string",
+      "doc": "Event severity: info | warn | error | critical"
+    },
+    {
+      "name": "source",
+      "type": "string",
+      "doc": "Subsystem that generated this event (e.g., 'ai-sched', 'ai-secmon', 'kernel')"
+    },
+    {
+      "name": "tags",
+      "type": {
+        "type": "map",
+        "values": "string"
+      },
+      "doc": "Flexible key-value tags for filtering"
+    },
+    {
+      "name": "message",
+      "type": "string",
+      "doc": "Human-readable event description"
+    },
+    {
+      "name": "payload",
+      "type": {
+        "type": "bytes",
+        "default": ""
+      },
+      "doc": "Optional protobuf-encoded structured payload"
+    }
+  ]
+}

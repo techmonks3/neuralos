@@ -1,0 +1,182 @@
+version: "3.8"
+
+services:
+  # ===========================================================================
+  # Test Environment Base
+  # ===========================================================================
+  test-base:
+    image: debian:12-slim
+    user: root
+    environment:
+      - RUST_BACKTRACE=1
+      - RUST_LOG=debug
+      - AIKD_SOCKET=/run/aikd/aikd.sock
+      - HOME=/root
+    volumes:
+      - ../../..:/neuralos:ro
+      - ./fixtures:/fixtures:ro
+      - /tmp/neuralos-test:/tmp/neuralos-test
+    working_dir: /neuralos
+
+  # ===========================================================================
+  # Unit Tests
+  # ===========================================================================
+  test-unit-rust:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      target: rust-unit
+    depends_on:
+      - test-base
+    command: cargo test --workspace -- --test-threads=4
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 4G
+
+  test-unit-python:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      target: python-unit
+    depends_on:
+      - test-base
+    command: pytest /tests/python -v
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 2G
+
+  test-unit-typescript:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      target: typescript-unit
+    depends_on:
+      - test-base
+    command: npm test --prefix /tests/typescript
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1G
+
+  # ===========================================================================
+  # Integration Tests
+  # ===========================================================================
+  test-integration:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      target: integration
+    depends_on:
+      - aikd-mock
+    command: |
+      bash -c "
+        /neuralos/tests/scripts/run_tests.sh integration
+      "
+    environment:
+      - AIKD_SOCKET=/run/aikd/aikd.sock
+      - TEST_MODE=integration
+    volumes:
+      - ./logs:/var/log/neuralos
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 4G
+
+  # Mock aikd for integration tests
+  aikd-mock:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      target: aikd-mock
+    ports:
+      - "8080:8080"
+    volumes:
+      - /tmp/neuralos-test:/tmp/neuralos-test
+    command: ./aikd-mock
+
+  # ===========================================================================
+  # E2E Tests
+  # ===========================================================================
+  test-e2e:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      target: e2e
+    depends_on:
+      - test-integration
+    command: |
+      bash -c "
+        /neuralos/tests/scripts/run_tests.sh e2e
+      "
+    environment:
+      - TEST_MODE=e2e
+    volumes:
+      - ./logs:/var/log/neuralos
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 8G
+
+  # ===========================================================================
+  # Full Test Suite (CI entry point)
+  # ===========================================================================
+  test-all:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      target: test-all
+    depends_on:
+      - aikd-mock
+    command: |
+      bash -c "
+        echo '=== Running NeuralOS Test Suite ===' &&
+        /neuralos/tests/scripts/run_tests.sh unit &&
+        /neuralos/tests/scripts/run_tests.sh integration &&
+        /neuralos/tests/scripts/run_tests.sh e2e
+      "
+    environment:
+      - RUST_LOG=info
+      - CI=true
+    volumes:
+      - ./logs:/var/log/neuralos
+      - ./coverage:/coverage
+    deploy:
+      resources:
+        limits:
+          cpus: "8"
+          memory: 16G
+
+  # ===========================================================================
+  # Performance Benchmarks
+  # ===========================================================================
+  test-perf:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+      target: perf
+    command: cargo bench --workspace
+    environment:
+      - BENCHMARK=1
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 8G
+    volumes:
+      - ./benchmark-results:/neuralos/target/criterion
+
+networks:
+  default:
+    name: neuralos-test
+    driver: bridge
+
+volumes:
+  coverage:
+  benchmark-results:
